@@ -1,32 +1,12 @@
-//
-//  PersonalHotspotCC.m — personal hotspot toggle for Control Center.
-//
-//  Performance model
-//  -----------------
-//  This bundle lives inside SpringBoard, so anything that runs repeatedly
-//  costs the whole system: heat, battery and dropped frames.  Three rules:
-//
-//   1. -iconGlyph is called on every display refresh.  It returns a cached
-//      UIImage and does zero work (the previous version built an
-//      UIImageSymbolConfiguration + SF Symbol on every call).
-//   2. "com.apple.system.configchange" fires for Wi-Fi, Bluetooth, cellular
-//      and hotspot changes alike — it is a *storm*, not an event.  We coalesce
-//      bursts into a single state query and only call -refreshState when the
-//      value actually changed, so SpringBoard does not re-layout the module
-//      dozens of times a minute for nothing.
-//   3. MISManager is a synchronous XPC client.  -isSelected never blocks on it
-//      after the first call; an expired cache schedules an async refresh.
-//
-
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
+#import "CCFallbackGlyph.h"
+
 #import <dlfcn.h>
-#import <notify.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
-
-#import "CCSupport.h"
+#import <notify.h>
 
 @interface CCUIToggleModule : NSObject
 - (void)refreshState;
@@ -42,12 +22,7 @@ static NSString *const kConnectivityModulePath =
 static NSString *const kWirelessModemSettingsPath =
     @"/System/Library/PreferenceBundles/WirelessModemSettings.bundle/WirelessModemSettings";
 
-/// How long a probed hotspot state stays authoritative for -isSelected.
 static const NSTimeInterval kStateCacheTTL = 3.0;
-/// Notification bursts (config changes arrive in groups) collapse into one query.
-static const NSTimeInterval kRefreshCoalesceDelay = 0.35;
-/// Post-toggle verification: let MobileInternetSharing settle before re-reading.
-static const NSTimeInterval kVerifyDelay = 0.9;
 
 @interface PersonalHotspotCC : CCUIToggleModule
 @end
@@ -59,16 +34,14 @@ static const NSTimeInterval kVerifyDelay = 0.9;
     id _hotspotController;
     BOOL _hotspotControllerLoaded;
 
-    UIImage *_icon;
-
     BOOL _cachedState;
     NSTimeInterval _lastQueryTime;
 
     int _notifyToken;
     BOOL _notifyRegistered;
 
-    BOOL _refreshPending;
-    dispatch_block_t _verifyBlock;
+    // Resolved once on the first render pass, then reused every frame.
+    UIImage *_cachedIcon;
 }
 
 #pragma mark - Lifecycle
@@ -84,26 +57,24 @@ static const NSTimeInterval kVerifyDelay = 0.9;
             &_notifyToken,
             dispatch_get_main_queue(),
             ^(int token) {
-                [weakSelf scheduleStateRefresh];
-            });
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf) return;
+                [strongSelf invalidateStateCache];
+                [strongSelf refreshState];
+            }
+        );
         _notifyRegistered = (status == NOTIFY_STATUS_OK);
     }
     return self;
 }
 
 - (void)dealloc {
-    if (_verifyBlock != nil) {
-        dispatch_block_cancel(_verifyBlock);
-        _verifyBlock = nil;
-    }
     if (_notifyRegistered && _notifyToken >= 0) {
         notify_cancel(_notifyToken);
-        _notifyToken = -1;
-        _notifyRegistered = NO;
     }
 }
 
-#pragma mark - Lazy loading
+#pragma mark - Lazy Loading
 
 - (id)misManager {
     if (!_misManagerLoaded) {
@@ -135,91 +106,51 @@ static const NSTimeInterval kVerifyDelay = 0.9;
     return _hotspotController;
 }
 
-#pragma mark - State cache
+#pragma mark - State Cache
+
+- (void)invalidateStateCache {
+    _lastQueryTime = 0;
+}
 
 - (BOOL)isCacheValid {
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    return _lastQueryTime > 0 && (now - _lastQueryTime) < kStateCacheTTL;
+    return ([NSDate timeIntervalSinceReferenceDate] - _lastQueryTime) < kStateCacheTTL;
 }
 
-- (void)storeState:(BOOL)state {
-    _cachedState = state;
-    _lastQueryTime = [NSDate timeIntervalSinceReferenceDate];
-}
-
-/// Collapses notification bursts and expired-cache probes into one query.
-- (void)scheduleStateRefresh {
-    if (_refreshPending) return;
-    _refreshPending = YES;
-
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(kRefreshCoalesceDelay * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        typeof(self) strongSelf = weakSelf;
-        if (strongSelf == nil) return;
-        strongSelf->_refreshPending = NO;
-        [strongSelf refreshStateIfChanged];
-    });
-}
-
-/// Queries the hotspot once and repaints only on an actual transition.
-///
-/// This is the single most important change for heat: previously every config
-/// change triggered -refreshState unconditionally, so a phone sitting on a busy
-/// Wi-Fi network re-laid-out the module non-stop.
-- (void)refreshStateIfChanged {
-    BOOL fresh = [self queryHotspotState];
-    _lastQueryTime = [NSDate timeIntervalSinceReferenceDate];
-
-    if (fresh == _cachedState) return;
-
-    _cachedState = fresh;
-    [self refreshState];
-}
-
-#pragma mark - CCUIToggleModule overrides
+#pragma mark - CCUIToggleModule Overrides
 
 - (UIImage *)iconGlyph {
-    // Hot path — called every frame. Resolve once, then just hand it back.
-    // Done lazily (not in -init) because -init can run off the main thread and
-    // before UIKit is ready, which silently yields nil glyphs.
-    if (_icon == nil) {
-        _icon = CCBundleImage(self.class, @"Icon");
-        if (_icon == nil) {
-            _icon = CCSymbolImage(@[ @"personalhotspot" ], 26.0,
-                                  UIImageSymbolWeightSemibold);
-        }
-        if (_icon == nil) {
-            _icon = CCPlaceholderIcon();
-        }
-        NSLog(@"[PersonalHotspotCC] class loaded, icon %@",
-              _icon != nil ? @"ok" : @"MISSING");
+    // Called at display refresh rate: resolve once, then hand back the cache.
+    if (_cachedIcon != nil) return _cachedIcon;
+
+    UIImage *glyph = nil;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *configuration =
+            [UIImageSymbolConfiguration configurationWithPointSize:26.0
+                                                            weight:UIImageSymbolWeightSemibold];
+        glyph = [UIImage systemImageNamed:@"personalhotspot"
+                        withConfiguration:configuration];
     }
-    return _icon;
+    if (glyph == nil) {
+        glyph = [UIImage imageNamed:@"Icon"
+                          inBundle:[NSBundle bundleForClass:self.class]
+            compatibleWithTraitCollection:nil];
+    }
+
+    _cachedIcon = glyph ?: CCFallbackGlyph();
+    return _cachedIcon;
 }
 
 - (UIColor *)selectedColor {
-    static UIColor *color = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        color = [UIColor colorWithRed:0.12 green:0.63 blue:0.39 alpha:1.0];
-    });
-    return color;
+    return [UIColor colorWithRed:0.12 green:0.63 blue:0.39 alpha:1.0];
 }
 
 - (BOOL)isSelected {
-    // The first call is allowed one synchronous probe so the module never
-    // renders a wrong state; afterwards the cache plus async refresh covers us.
-    if (_lastQueryTime == 0) {
-        [self storeState:[self queryHotspotState]];
+    if ([self isCacheValid]) {
         return _cachedState;
     }
 
-    if (![self isCacheValid]) {
-        // Never block the render pass on a MobileInternetSharing round-trip.
-        [self scheduleStateRefresh];
-    }
+    _cachedState = [self queryHotspotState];
+    _lastQueryTime = [NSDate timeIntervalSinceReferenceDate];
     return _cachedState;
 }
 
@@ -241,6 +172,7 @@ static const NSTimeInterval kVerifyDelay = 0.9;
     if (![controller respondsToSelector:stateSelector]) {
         stateSelector = NSSelectorFromString(@"discoverable");
     }
+
     if ([controller respondsToSelector:stateSelector]) {
         return ((BOOL (*)(id, SEL))objc_msgSend)(controller, stateSelector);
     }
@@ -249,49 +181,39 @@ static const NSTimeInterval kVerifyDelay = 0.9;
 }
 
 - (void)setSelected:(BOOL)selected {
-    [self applySelection:selected];
-
-    // Optimistic UI: reflect the tap immediately, verify shortly after.
-    [self storeState:selected];
-    [self refreshState];
-
-    if (_verifyBlock != nil) {
-        dispatch_block_cancel(_verifyBlock);
-        _verifyBlock = nil;
-    }
-
-    __weak typeof(self) weakSelf = self;
-    dispatch_block_t block = dispatch_block_create(0, ^{
-        typeof(self) strongSelf = weakSelf;
-        if (strongSelf == nil) return;
-        strongSelf->_verifyBlock = nil;
-        [strongSelf refreshStateIfChanged];
-    });
-    _verifyBlock = block;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(kVerifyDelay * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), block);
-}
-
-- (void)applySelection:(BOOL)selected {
     id manager = [self misManager];
     SEL setStateSelector = NSSelectorFromString(@"setState:");
     if ([manager respondsToSelector:setStateSelector]) {
-        MISServiceState targetState = selected ? MISServiceStateOn : MISServiceStateOff;
-        ((void (*)(id, SEL, MISServiceState))objc_msgSend)(manager,
-                                                           setStateSelector,
-                                                           targetState);
-        return;
+        MISServiceState targetState =
+            selected ? MISServiceStateOn : MISServiceStateOff;
+        ((void (*)(id, SEL, MISServiceState))objc_msgSend)(
+            manager, setStateSelector, targetState);
+    } else {
+        BOOL currentState = [self isSelected];
+        SEL toggleSelector = NSSelectorFromString(@"_toggleState");
+
+        if (currentState != selected) {
+            id controller = [self hotspotController];
+            if ([controller respondsToSelector:toggleSelector]) {
+                ((BOOL (*)(id, SEL))objc_msgSend)(controller,
+                                                  toggleSelector);
+            }
+        }
     }
 
-    // Legacy path: only touch the connectivity controller on a real transition.
-    if ([self queryHotspotState] == selected) return;
+    _cachedState = selected;
+    _lastQueryTime = [NSDate timeIntervalSinceReferenceDate];
+    [self refreshState];
 
-    id controller = [self hotspotController];
-    SEL toggleSelector = NSSelectorFromString(@"_toggleState");
-    if ([controller respondsToSelector:toggleSelector]) {
-        ((BOOL (*)(id, SEL))objc_msgSend)(controller, toggleSelector);
-    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf invalidateStateCache];
+        [strongSelf refreshState];
+    });
 }
 
 @end

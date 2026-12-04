@@ -1,7 +1,5 @@
 .theos/
 packages/
 *.deb
+*.zip
 .DS_Store
-__MACOSX/
-*.o
-*.d

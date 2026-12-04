@@ -1,44 +1,4 @@
 #!/bin/sh
-# CC All-in-One — respring only.
-#
-# DO NOT delete files in this script. On several rootless/roothide bootstraps
-# /Library and /var/jb/Library resolve to the same tree, so an rm -rf aimed at a
-# "rootful leftover" removes the bundle that was just installed, and every
-# module silently disappears from Settings -> Control Center. (That is exactly
-# what v1.1.1 did.) Cleanup is a user decision, documented in the README.
-
-LOG=/var/jb/tmp/ccall-postinst.log
-mkdir -p /var/jb/tmp 2>/dev/null || LOG=/tmp/ccall-postinst.log
-
-# Self-check: what dpkg actually left on disk. Reads as "5 OK" when the package
-# unpacked correctly, which separates a missing-file problem from a load problem.
-{
-    echo "== CC All-in-One 1.1.3 $(date) =="
-    ok=0
-    miss=0
-    for name in QuantumultXCC ShadowrocketCC ScreenshotCleanCC PersonalHotspotCC NetworkModeCC; do
-        d="/var/jb/Library/ControlCenter/Bundles/$name.bundle"
-        if [ -d "$d" ] && [ -f "$d/$name" ]; then
-            ok=$((ok + 1))
-            echo "OK   $name"
-        else
-            miss=$((miss + 1))
-            echo "MISS $name  ($d)"
-        fi
-    done
-    echo "summary: ok=$ok miss=$miss"
-} >> "$LOG" 2>&1
-
-# SpringBoard only scans the bundle directory while it starts up, so a respring
-# is mandatory. Try the three known ways in order instead of betting on one.
-if [ -x /var/jb/usr/bin/sbreload ]; then
-    /var/jb/usr/bin/sbreload >/dev/null 2>&1
-elif [ -x /var/jb/usr/bin/launchctl ]; then
-    /var/jb/usr/bin/launchctl kickstart -k system/com.apple.SpringBoard >/dev/null 2>&1
-elif command -v launchctl >/dev/null 2>&1; then
-    launchctl kickstart -k system/com.apple.SpringBoard >/dev/null 2>&1
-else
-    killall -9 SpringBoard >/dev/null 2>&1
-fi
-
+# Only resprings. This script never touches the filesystem.
+[ -x /var/jb/usr/bin/sbreload ] && /var/jb/usr/bin/sbreload >/dev/null 2>&1
 exit 0

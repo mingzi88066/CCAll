@@ -1,29 +1,13 @@
-//
-//  NetworkModeCC.m — 4G/LTE ⇄ 5G NR switch for Control Center.
-//
-//  Performance model
-//  -----------------
-//  * The two glyphs used to be rasterised with CoreGraphics inside -init, which
-//    runs while Control Center is cold-loading every module.  They are now
-//    rendered on first display only, and reused forever after.
-//  * CoreTelephony is dlopen'd lazily on first actual switch instead of in
-//    -init, so simply opening Control Center never touches the CT framework.
-//  * CTServerConnectionCreate used to run on every tap and was never released —
-//    one leaked XPC connection per toggle.  The connection is now created once,
-//    reused, and CFRelease'd in -dealloc.
-//  * _CTServerConnectionSetRATSelection can block while the baseband is busy,
-//    so it runs on a private serial queue: the toggle paints instantly and the
-//    switch happens behind it.
-//
-
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+
+#import "CCFallbackGlyph.h"
 
 #import <dlfcn.h>
 #import <objc/message.h>
 
-#import "CCSupport.h"
-
+// Minimal declaration for the private class supplied by ControlCenterUIKit in
+// SpringBoard. Keeping it local lets the bundle build with a public SDK.
 @interface CCUIToggleModule : NSObject
 - (void)refreshState;
 @end
@@ -36,30 +20,31 @@ typedef void *(*CTServerConnectionSetRATSelectionFunction)(
 
 static NSString *const kCoreTelephonyPath =
     @"/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony";
-static CFStringRef const kPreferencesDomain = CFSTR("com.local.networkmodecc.roothide");
+static CFStringRef const kPreferencesDomain =
+    CFSTR("com.local.networkmodecc.roothide");
 static CFStringRef const kFiveGEnabledKey = CFSTR("FiveGEnabled");
 
 static CTServerConnectionCreateFunction CTServerConnectionCreate = NULL;
-static CTServerConnectionSetRATSelectionFunction CTServerConnectionSetRATSelection = NULL;
+static CTServerConnectionSetRATSelectionFunction
+    CTServerConnectionSetRATSelection = NULL;
 static CFStringRef kLTESelection = NULL;
 static CFStringRef kFiveGSelection = NULL;
 static void *coreTelephonyHandle = NULL;
-static BOOL coreTelephonySymbolsResolved = NO;
 
 static void NetworkModeConnectionCallback(void) {}
 
-static CFStringRef LoadCoreTelephonyString(void *handle, const char *symbolName) {
+static CFStringRef LoadCoreTelephonyString(void *handle,
+                                           const char *symbolName) {
     CFStringRef *symbol = (CFStringRef *)dlsym(handle, symbolName);
     return symbol != NULL ? *symbol : NULL;
 }
 
 static BOOL LoadCoreTelephonySymbols(void) {
-    if (coreTelephonySymbolsResolved) {
-        return CTServerConnectionCreate != NULL &&
-               CTServerConnectionSetRATSelection != NULL &&
-               kLTESelection != NULL && kFiveGSelection != NULL;
+    if (CTServerConnectionCreate != NULL &&
+        CTServerConnectionSetRATSelection != NULL &&
+        kLTESelection != NULL && kFiveGSelection != NULL) {
+        return YES;
     }
-    coreTelephonySymbolsResolved = YES;
 
     if (coreTelephonyHandle == NULL) {
         coreTelephonyHandle = dlopen(kCoreTelephonyPath.fileSystemRepresentation,
@@ -71,18 +56,18 @@ static BOOL LoadCoreTelephonySymbols(void) {
     }
 
     CTServerConnectionCreate =
-        (CTServerConnectionCreateFunction)dlsym(coreTelephonyHandle,
-                                                "_CTServerConnectionCreate");
+        (CTServerConnectionCreateFunction)dlsym(
+            coreTelephonyHandle, "_CTServerConnectionCreate");
     CTServerConnectionSetRATSelection =
         (CTServerConnectionSetRATSelectionFunction)dlsym(
             coreTelephonyHandle, "_CTServerConnectionSetRATSelection");
 
     // CoreTelephony private RAT values used by Apple's registration service:
     // 6 = LTE (4G), 11 = generic NR (5G, allowing SA/NSA as supported).
-    kLTESelection = LoadCoreTelephonyString(coreTelephonyHandle,
-                                            "kCTRegistrationRATSelection6");
-    kFiveGSelection = LoadCoreTelephonyString(coreTelephonyHandle,
-                                              "kCTRegistrationRATSelection11");
+    kLTESelection = LoadCoreTelephonyString(
+        coreTelephonyHandle, "kCTRegistrationRATSelection6");
+    kFiveGSelection = LoadCoreTelephonyString(
+        coreTelephonyHandle, "kCTRegistrationRATSelection11");
 
     BOOL ready = CTServerConnectionCreate != NULL &&
                  CTServerConnectionSetRATSelection != NULL &&
@@ -93,171 +78,126 @@ static BOOL LoadCoreTelephonySymbols(void) {
     return ready;
 }
 
+/// Pre-render a template UIImage containing the given text.
+/// Called exactly twice at init — never in the render hot path.
+static UIImage *MakeModeIcon(NSString *text) {
+    CGRect rect = CGRectMake(0, 0, 70, 70);
+    UIGraphicsBeginImageContextWithOptions(rect.size, NO, 2.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+
+    // Fill transparent background so the image is clean.
+    CGContextClearRect(ctx, rect);
+
+    NSDictionary *attrs = @{
+        NSFontAttributeName:
+            [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold],
+        NSForegroundColorAttributeName: UIColor.blackColor,
+    };
+    CGSize textSize = [text sizeWithAttributes:attrs];
+    CGPoint origin = CGPointMake(
+        (rect.size.width - textSize.width) * 0.5,
+        (rect.size.height - textSize.height) * 0.5);
+    [text drawAtPoint:origin withAttributes:attrs];
+
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
 @interface NetworkModeCC : CCUIToggleModule
 @end
 
 @implementation NetworkModeCC {
     BOOL _fiveGEnabled;
+    BOOL _coreTelephonyAvailable;
 
+    // Cached template images — generated once, reused forever.
     UIImage *_icon4G;
     UIImage *_icon5G;
-
-    // One long-lived CoreTelephony connection, created on _ctQueue only.
-    CTServerConnectionRef _connection;
-    dispatch_queue_t _ctQueue;
 }
 
 - (instancetype)init {
     self = [super init];
     if (self) {
-        // Cheap: a BOOL read from CFPreferences, no dlopen, no drawing.
+        // Pre-render BOTH icons once so iconGlyph (called at display refresh
+        // rate) does zero heavy work.
+        _icon4G = MakeModeIcon(@"4G");
+        _icon5G = MakeModeIcon(@"5G");
+
+        _coreTelephonyAvailable = LoadCoreTelephonySymbols();
+
         CFPropertyListRef storedValue =
             CFPreferencesCopyAppValue(kFiveGEnabledKey, kPreferencesDomain);
-        if (storedValue != NULL && CFGetTypeID(storedValue) == CFBooleanGetTypeID()) {
+        if (storedValue != NULL &&
+            CFGetTypeID(storedValue) == CFBooleanGetTypeID()) {
             _fiveGEnabled = CFBooleanGetValue((CFBooleanRef)storedValue);
         } else {
-            _fiveGEnabled = NO;  // LTE is the safe default
+            // The safe default is LTE. The module records future selections.
+            _fiveGEnabled = NO;
         }
-        if (storedValue != NULL) CFRelease(storedValue);
-
-        _ctQueue = dispatch_queue_create("com.local.networkmodecc.ct",
-                                         DISPATCH_QUEUE_SERIAL);
+        if (storedValue != NULL) {
+            CFRelease(storedValue);
+        }
     }
     return self;
 }
 
-- (void)dealloc {
-    if (_connection != NULL) {
-        CFRelease(_connection);
-        _connection = NULL;
-    }
-}
-
-#pragma mark - Icons
-
-/// Last-resort glyph: rasterised text. Only runs when the bundled PNG is
-/// missing. Uses UIGraphicsImageRenderer so it also works off the main thread
-/// (the legacy UIGraphicsBeginImageContext family silently returns nil there).
-static UIImage *RenderModeIcon(NSString *text) {
-    UIGraphicsImageRendererFormat *format =
-        [UIGraphicsImageRendererFormat defaultFormat];
-    format.opaque = NO;
-    format.scale = 2.0;
-
-    UIGraphicsImageRenderer *renderer =
-        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(60.0, 60.0)
-                                               format:format];
-    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        NSDictionary *attrs = @{
-            NSFontAttributeName : [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold],
-            NSForegroundColorAttributeName : UIColor.blackColor,
-        };
-        CGSize textSize = [text sizeWithAttributes:attrs];
-        CGPoint origin = CGPointMake((60.0 - textSize.width) * 0.5,
-                                     (60.0 - textSize.height) * 0.5);
-        [text drawAtPoint:origin withAttributes:attrs];
-    }];
-
-    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-}
-
-- (void)loadIconsIfNeeded {
-    if (_icon4G != nil && _icon5G != nil) return;
-
-    _icon4G = CCBundleImage(self.class, @"Icon4G");
-    _icon5G = CCBundleImage(self.class, @"Icon5G");
-
-    if (_icon4G == nil) _icon4G = RenderModeIcon(@"4G");
-    if (_icon5G == nil) _icon5G = RenderModeIcon(@"5G");
-
-    if (_icon4G == nil) _icon4G = CCPlaceholderIcon();
-    if (_icon5G == nil) _icon5G = CCPlaceholderIcon();
-
-    NSLog(@"[NetworkModeCC] class loaded, icons %@",
-          (_icon4G != nil && _icon5G != nil) ? @"ok" : @"MISSING");
-}
-
-#pragma mark - CCUIToggleModule overrides
+// ── CCUIToggleModule overrides ─────────────────────────────────────────────
 
 - (UIImage *)iconGlyph {
-    // Hot path — called every frame. Cached after the first frame.
-    if (_icon4G == nil || _icon5G == nil) {
-        [self loadIconsIfNeeded];
-    }
+    // Hot path — called every frame CC renders. Just return a cached image.
+    if (_icon4G == nil) _icon4G = CCFallbackGlyph();
+    if (_icon5G == nil) _icon5G = CCFallbackGlyph();
     return _fiveGEnabled ? _icon5G : _icon4G;
 }
 
 - (UIColor *)selectedColor {
-    static UIColor *color = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        color = [UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0];
-    });
-    return color;
+    return [UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0];
 }
 
 - (BOOL)isSelected {
     return _fiveGEnabled;
 }
 
-#pragma mark - Network switching
+// ── Network switching ──────────────────────────────────────────────────────
 
-/// Performs the RAT selection. Must run on _ctQueue.
-- (BOOL)performRATSelection:(BOOL)fiveG {
-    if (!LoadCoreTelephonySymbols()) {
+- (BOOL)applyFiveGEnabled:(BOOL)enabled {
+    if (!_coreTelephonyAvailable && !LoadCoreTelephonySymbols()) {
         NSLog(@"[NetworkModeCC] cannot switch network mode: API unavailable");
         return NO;
     }
+    _coreTelephonyAvailable = YES;
 
-    if (_connection == NULL) {
-        _connection = CTServerConnectionCreate(kCFAllocatorDefault,
-                                               (void *)NetworkModeConnectionCallback,
-                                               NULL);
-    }
-    if (_connection == NULL) {
+    CFStringRef selection = enabled ? kFiveGSelection : kLTESelection;
+    CTServerConnectionRef connection = CTServerConnectionCreate(
+        kCFAllocatorDefault, (void *)NetworkModeConnectionCallback, NULL);
+    if (connection == NULL) {
         NSLog(@"[NetworkModeCC] failed to create CoreTelephony connection");
         return NO;
     }
 
-    CFStringRef selection = fiveG ? kFiveGSelection : kLTESelection;
-    // Final argument NULL selects the primary cellular line.
-    CTServerConnectionSetRATSelection(_connection, selection, NULL);
+    // The final argument selects the primary cellular line.
+    CTServerConnectionSetRATSelection(connection, selection, NULL);
+    NSLog(@"[NetworkModeCC] requested %@ mode", enabled ? @"5G" : @"4G/LTE");
     return YES;
 }
 
 - (void)setSelected:(BOOL)selected {
-    BOOL previous = _fiveGEnabled;
+    if (![self applyFiveGEnabled:selected]) {
+        [self refreshState];
+        return;
+    }
 
-    // Paint first: the baseband round-trip must never stall the tap.
     _fiveGEnabled = selected;
     CFPreferencesSetAppValue(kFiveGEnabledKey,
                              selected ? kCFBooleanTrue : kCFBooleanFalse,
                              kPreferencesDomain);
     CFPreferencesAppSynchronize(kPreferencesDomain);
+
+    // A single refreshState is sufficient.  CCUIToggleModule internally
+    // updates the glyph after refreshState returns.
     [self refreshState];
-
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(_ctQueue, ^{
-        typeof(self) strongSelf = weakSelf;
-        if (strongSelf == nil) return;
-
-        BOOL applied = [strongSelf performRATSelection:selected];
-        NSLog(@"[NetworkModeCC] requested %@ mode (%@)",
-              selected ? @"5G" : @"4G/LTE", applied ? @"sent" : @"FAILED");
-        if (applied) return;
-
-        // Roll the UI back to reality when the request could not be issued.
-        dispatch_async(dispatch_get_main_queue(), ^{
-            typeof(self) strongSelf2 = weakSelf;
-            if (strongSelf2 == nil || strongSelf2->_fiveGEnabled != selected) return;
-            strongSelf2->_fiveGEnabled = previous;
-            CFPreferencesSetAppValue(kFiveGEnabledKey,
-                                     previous ? kCFBooleanTrue : kCFBooleanFalse,
-                                     kPreferencesDomain);
-            CFPreferencesAppSynchronize(kPreferencesDomain);
-            [strongSelf2 refreshState];
-        });
-    });
 }
 
 @end
