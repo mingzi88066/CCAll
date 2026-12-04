@@ -108,6 +108,21 @@ UIImage *CCBundleImage(Class cls, NSString *name) {
     UIImage *image = [UIImage imageNamed:name
                                 inBundle:bundle
            compatibleWithTraitCollection:nil];
+
+    // -imageNamed:inBundle: needs an asset catalog or a base-scale file to
+    // build its cache key; when the bundle only ships @2x/@3x PNGs it can miss.
+    // Fall back to reading the file off disk so the glyph can never go nil.
+    if (image == nil) {
+        for (NSString *suffix in @[ @"@3x", @"@2x", @"" ]) {
+            NSString *resource = [name stringByAppendingString:suffix];
+            NSString *path = [bundle pathForResource:resource ofType:@"png"];
+            if (path == nil) continue;
+
+            image = [UIImage imageWithContentsOfFile:path];
+            if (image != nil) break;
+        }
+    }
+
     if (image == nil) return nil;
 
     // Template mode is what makes one asset work on both backgrounds.
@@ -118,21 +133,28 @@ UIImage *CCPlaceholderIcon(void) {
     static UIImage *placeholder = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        // UIGraphics needs the main thread; every caller is a CC render pass.
-        if (![NSThread isMainThread]) return;
+        // UIGraphicsImageRenderer is thread-safe, unlike the legacy
+        // UIGraphicsBeginImageContext family. The first -iconGlyph pass can run
+        // off the main thread while SpringBoard is still wiring up the module,
+        // and a nil glyph there makes Control Center drop the module entirely.
+        UIGraphicsImageRendererFormat *format =
+            [UIGraphicsImageRendererFormat defaultFormat];
+        format.opaque = NO;
+        format.scale = 2.0;
 
-        CGSize size = CGSizeMake(28.0, 28.0);
-        UIGraphicsBeginImageContextWithOptions(size, NO, 2.0);
-        [[UIColor whiteColor] setFill];
-        UIBezierPath *path = [UIBezierPath bezierPathWithOvalInRect:
-                              CGRectMake(7.0, 7.0, 14.0, 14.0)];
-        [path fill];
-        placeholder = [UIGraphicsGetImageFromCurrentImageContext()
-                       imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        UIGraphicsEndImageContext();
+        UIGraphicsImageRenderer *renderer =
+            [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(28.0, 28.0)
+                                                   format:format];
+        UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [[UIColor whiteColor] setFill];
+            UIBezierPath *dot = [UIBezierPath bezierPathWithOvalInRect:
+                                 CGRectMake(7.0, 7.0, 14.0, 14.0)];
+            [dot fill];
+        }];
+
+        placeholder = [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     });
 
-    // Even if the context failed, hand back something non-nil so Control
-    // Center still lays the module out instead of dropping it.
+    // Never return nil: a nil glyph is why modules vanish from Settings.
     return placeholder ?: [[UIImage alloc] init];
 }

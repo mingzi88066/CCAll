@@ -25,6 +25,24 @@
 
 装完 `sbreload`，去「设置 → 控制中心」添加这 5 个模块即可。
 
+### 如果升级后「设置 → 控制中心」里整个没了
+
+v1.1.1 的 `postinst` 会删掉它认为是「rootful 残留」的目录。但在部分
+rootless / roothide 引导环境里 `/Library` 与 `/var/jb/Library` 指向同一棵树，
+这个 `rm -rf` 删的就是刚装进去的 bundle，于是 5 个模块全部消失。
+
+v1.1.2 起 `postinst` **只做 respring，不删任何文件**。已经中招的直接覆盖安装
+v1.1.2 即可恢复（dpkg 会重新解包被删掉的文件），不用先卸载。
+
+安装脚本的自检结果写入 `/var/jb/tmp/ccall-postinst.log`：
+
+```sh
+cat /var/jb/tmp/ccall-postinst.log
+```
+
+5 行 `OK` 说明文件都在，模块不显示就是加载问题；出现 `MISS` 说明文件确实缺失，
+重装一次 deb。
+
 ## 编译
 
 ```sh
@@ -32,11 +50,41 @@ export THEOS=~/theos
 make clean package
 ```
 
-产物：`packages/com.example.ccall.roothide_1.1.1_iphoneos-arm64.deb`
+产物：`packages/com.example.ccall.roothide_1.1.2_iphoneos-arm64.deb`
 
 `ARCHS = arm64`（见 Makefile 注释）：arm64e 进程可以正常加载 arm64 切片，
 而 Linux 工具链生成的 arm64e 目标会被 ld64 判定为 ABI 不兼容，打包成 fat
 binary 反而可能让 dyld 在 A12+ 机型上挑到坏切片。
+
+## v1.1.2 修复：模块从设置里整体消失
+
+### 症状
+v1.1.1 装完 respring 后，「设置 → 控制中心」里 5 个模块**一个都不剩**。
+
+### 原因
+v1.1.1 的 `postinst` 里有这段：
+
+```sh
+if [ -d "/Library/ControlCenter/Bundles/$name.bundle" ] && \
+   [ -d "/var/jb/Library/ControlCenter/Bundles/$name.bundle" ]; then
+    rm -rf "/Library/ControlCenter/Bundles/$name.bundle"
+fi
+```
+
+本意是清掉 rootful 旧包。问题是很多 rootless / roothide 引导会让 `/Library`
+指向 `/var/jb/Library`（或反过来），两条 `[ -d ]` 判断的是**同一份文件**，
+条件恒为真，`rm -rf` 删掉的就是刚装好的 bundle。路径中间那层符号链接会被
+`rm` 跟随，所以删的是真实目录，不是链接本身。
+
+### 修法
+- `postinst` **只 respring，绝不删文件**，并附带把 5 个 bundle 的存在性写进
+  `/var/jb/tmp/ccall-postinst.log`，方便一眼看出是「文件没了」还是「加载失败」。
+- `control` 去掉 `Replaces:` —— 它列的是本仓库根本不存在的包名，只会让包管理器
+  做出多余的替代动作。
+- 图标兜底不再依赖主线程：`CCPlaceholderIcon()` 与 4G/5G 文字图标改用
+  `UIGraphicsImageRenderer`（线程安全），任何线程首帧调用都能出图。
+- `CCBundleImage()` 增加磁盘直读兜底（`pathForResource:` + `imageWithContentsOfFile:`），
+  只有 `@2x/@3x` 而没有基础 `@1x` 文件时 `-imageNamed:inBundle:` 可能取不到。
 
 ## v1.1.1 修复：图标空白 / 控件加不上
 

@@ -136,31 +136,27 @@ static BOOL LoadCoreTelephonySymbols(void) {
 #pragma mark - Icons
 
 /// Last-resort glyph: rasterised text. Only runs when the bundled PNG is
-/// missing, and only on the main thread with an explicit scale — a 0.0 scale
-/// off-main is what used to produce nil images.
+/// missing. Uses UIGraphicsImageRenderer so it also works off the main thread
+/// (the legacy UIGraphicsBeginImageContext family silently returns nil there).
 static UIImage *RenderModeIcon(NSString *text) {
-    if (![NSThread isMainThread]) return nil;
+    UIGraphicsImageRendererFormat *format =
+        [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    format.scale = 2.0;
 
-    CGRect rect = CGRectMake(0, 0, 60, 60);
-    UIGraphicsBeginImageContextWithOptions(rect.size, NO, 2.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (ctx == NULL) {
-        UIGraphicsEndImageContext();
-        return nil;
-    }
-    CGContextClearRect(ctx, rect);
-
-    NSDictionary *attrs = @{
-        NSFontAttributeName : [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold],
-        NSForegroundColorAttributeName : UIColor.blackColor,
-    };
-    CGSize textSize = [text sizeWithAttributes:attrs];
-    CGPoint origin = CGPointMake((rect.size.width - textSize.width) * 0.5,
-                                 (rect.size.height - textSize.height) * 0.5);
-    [text drawAtPoint:origin withAttributes:attrs];
-
-    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(60.0, 60.0)
+                                               format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        NSDictionary *attrs = @{
+            NSFontAttributeName : [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold],
+            NSForegroundColorAttributeName : UIColor.blackColor,
+        };
+        CGSize textSize = [text sizeWithAttributes:attrs];
+        CGPoint origin = CGPointMake((60.0 - textSize.width) * 0.5,
+                                     (60.0 - textSize.height) * 0.5);
+        [text drawAtPoint:origin withAttributes:attrs];
+    }];
 
     return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 }

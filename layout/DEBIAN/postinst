@@ -1,13 +1,29 @@
 #!/bin/sh
-# CC All-in-One — take effect immediately and drop rootful leftovers that would
-# collide by bundle identifier (they show up as icon-less, unrenderable entries).
+# CC All-in-One — respring only.
+#
+# DO NOT delete files in this script. On several rootless/roothide bootstraps
+# /Library and /var/jb/Library resolve to the same tree, so an rm -rf aimed at a
+# "rootful leftover" removes the bundle that was just installed, and every
+# module silently disappears from Settings -> Control Center. (That is exactly
+# what v1.1.1 did.) Cleanup is a user decision, documented in the README.
 
-for name in QuantumultXCC ShadowrocketCC ScreenshotCleanCC PersonalHotspotCC NetworkModeCC; do
-    if [ -d "/Library/ControlCenter/Bundles/$name.bundle" ] && \
-       [ -d "/var/jb/Library/ControlCenter/Bundles/$name.bundle" ]; then
-        rm -rf "/Library/ControlCenter/Bundles/$name.bundle"
+LOG=/var/jb/tmp/ccall-postinst.log
+[ -d /var/jb/tmp ] || LOG=/tmp/ccall-postinst.log
+
+{
+    echo "== CC All-in-One $(date) =="
+    for name in QuantumultXCC ShadowrocketCC ScreenshotCleanCC PersonalHotspotCC NetworkModeCC; do
+        d="/var/jb/Library/ControlCenter/Bundles/$name.bundle"
+        if [ -d "$d" ]; then
+            echo "OK   $name : $(ls "$d" | tr '\n' ' ')"
+        else
+            echo "MISS $name : $d not found"
+        fi
+    done
+    if [ -d /Library/ControlCenter/Bundles ]; then
+        echo "note: /Library/ControlCenter/Bundles exists (left untouched)"
     fi
-done
+} >> "$LOG" 2>&1
 
 if [ -x /var/jb/usr/bin/sbreload ]; then
     /var/jb/usr/bin/sbreload >/dev/null 2>&1 &
