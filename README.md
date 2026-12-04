@@ -50,11 +50,27 @@ export THEOS=~/theos
 make clean package
 ```
 
-产物：`packages/com.example.ccall.roothide_1.1.2_iphoneos-arm64.deb`
+产物：`packages/com.example.ccall.roothide_1.1.3_iphoneos-arm64.deb`
 
 `ARCHS = arm64`（见 Makefile 注释）：arm64e 进程可以正常加载 arm64 切片，
 而 Linux 工具链生成的 arm64e 目标会被 ld64 判定为 ABI 不兼容，打包成 fat
 binary 反而可能让 dyld 在 A12+ 机型上挑到坏切片。
+
+## v1.1.3 修复：图标改为编译进二进制的 PNG
+
+`-iconGlyph` 之前依赖 bundle 内的 `Icon@3x.png`。只要资源查找失败（缺 `@1x`、
+bundle 路径解析异常、调用发生在 UIKit 尚未就绪的线程），返回 nil，控制中心就把
+该模块整个丢弃 —— 表现是「设置里根本没有这一项」。
+
+现在最终兜底是一张 **184 字节的 PNG，直接以 `unsigned char[]` 编译进二进制**，
+`-iconGlyph` 任何时刻、任何线程调用都能拿到有效图：
+
+```
+bundle PNG  ->  SF Symbol  ->  内嵌 PNG（不可能失败）
+```
+
+另外 `postinst` 的 respring 改为三级：`sbreload` → `launchctl kickstart -k`
+→ `killall -9 SpringBoard`，不再只赌第一条路径存在。
 
 ## v1.1.2 修复：模块从设置里整体消失
 

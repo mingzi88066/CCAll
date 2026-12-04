@@ -1,6 +1,6 @@
 Package: com.example.ccall.roothide
 Name: CC All-in-One (Rootless)
-Version: 1.1.2
+Version: 1.1.3
 Architecture: iphoneos-arm64
 Description: Rootless CCSupport Control Center bundle: Quantumult X and Shadowrocket launchers, screenshot cleanup, personal hotspot toggle, and 4G/5G network mode switch.
 Maintainer: mingzi88066
