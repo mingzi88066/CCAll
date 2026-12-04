@@ -98,10 +98,41 @@ UIImage *CCSymbolImage(NSArray<NSString *> *candidateNames,
 }
 
 UIImage *CCBundleIcon(Class cls) {
+    return CCBundleImage(cls, @"Icon");
+}
+
+UIImage *CCBundleImage(Class cls, NSString *name) {
     NSBundle *bundle = cls != Nil ? [NSBundle bundleForClass:cls] : nil;
     if (bundle == nil) return nil;
 
-    return [UIImage imageNamed:@"Icon"
-                      inBundle:bundle
- compatibleWithTraitCollection:nil];
+    UIImage *image = [UIImage imageNamed:name
+                                inBundle:bundle
+           compatibleWithTraitCollection:nil];
+    if (image == nil) return nil;
+
+    // Template mode is what makes one asset work on both backgrounds.
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+UIImage *CCPlaceholderIcon(void) {
+    static UIImage *placeholder = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // UIGraphics needs the main thread; every caller is a CC render pass.
+        if (![NSThread isMainThread]) return;
+
+        CGSize size = CGSizeMake(28.0, 28.0);
+        UIGraphicsBeginImageContextWithOptions(size, NO, 2.0);
+        [[UIColor whiteColor] setFill];
+        UIBezierPath *path = [UIBezierPath bezierPathWithOvalInRect:
+                              CGRectMake(7.0, 7.0, 14.0, 14.0)];
+        [path fill];
+        placeholder = [UIGraphicsGetImageFromCurrentImageContext()
+                       imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        UIGraphicsEndImageContext();
+    });
+
+    // Even if the context failed, hand back something non-nil so Control
+    // Center still lays the module out instead of dropping it.
+    return placeholder ?: [[UIImage alloc] init];
 }

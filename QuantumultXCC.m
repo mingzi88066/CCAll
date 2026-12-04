@@ -25,19 +25,18 @@ static NSString *const kTargetBundleID = @"com.crossutility.quantumult-x";
     UIImage *_cachedIcon;
 }
 
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        // Icon@3x / @2x / 1x are resolved automatically by imageNamed:.
-        _cachedIcon = CCBundleIcon(self.class);
-    }
-    return self;
-}
-
 #pragma mark - CCUIToggleModule overrides
 
 - (UIImage *)iconGlyph {
-    // Hot path — called every frame. Zero allocation.
+    // Hot path — called every frame. Resolved once, lazily, on the main thread.
+    if (_cachedIcon == nil) {
+        _cachedIcon = CCBundleImage(self.class, @"Icon");
+        if (_cachedIcon == nil) {
+            _cachedIcon = CCPlaceholderIcon();
+        }
+        NSLog(@"[QuantumultXCC] class loaded, icon %@",
+              _cachedIcon != nil ? @"ok" : @"MISSING");
+    }
     return _cachedIcon;
 }
 

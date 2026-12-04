@@ -32,11 +32,47 @@ export THEOS=~/theos
 make clean package
 ```
 
-产物：`packages/com.example.ccall.roothide_1.1.0_iphoneos-arm64.deb`
+产物：`packages/com.example.ccall.roothide_1.1.1_iphoneos-arm64.deb`
 
 `ARCHS = arm64`（见 Makefile 注释）：arm64e 进程可以正常加载 arm64 切片，
 而 Linux 工具链生成的 arm64e 目标会被 ld64 判定为 ABI 不兼容，打包成 fat
 binary 反而可能让 dyld 在 A12+ 机型上挑到坏切片。
+
+## v1.1.1 修复：图标空白 / 控件加不上
+
+### 症状
+装好后「设置 → 控制中心」里能看到 5 个模块的名字，但**左侧图标是空的**，
+加到控制中心后**格子里什么也不显示**（只留一块空白），「4G5G切换」甚至加不进去。
+
+### 原因
+1. **`-iconGlyph` 返回了 nil。** 控制中心布局时拿不到图标，就把该模块当作无效项
+   跳过 —— 所以「加了但看不见」。设置页那一行同理，只剩名字没有图标。
+2. 旧代码在 `-init` 里就构造图标（SF Symbol / `UIGraphicsBeginImageContext`），
+   而模块的 `-init` 可能在**非主线程**、UIKit 尚未就绪时执行：
+   - `UIGraphicsBeginImageContextWithOptions(size, NO, 0.0)` 用 0.0 表示「取主屏
+     scale」，非主线程下取不到主屏 → 上下文创建失败 → 返回 nil 图；
+   - `systemImageNamed:` 在极早期也可能拿不到符号表。
+3. `QuantumultXCC/Resources/Icon@3x.png` 本身是**白色图形 + 透明底**，
+   在白底的设置页里等于隐形。
+
+### 修法
+- **图标全部改成 bundle 内 PNG**（`Icon@3x.png` + `Icon@2x.png`），
+  由 `CCBundleImage()` 统一加 `AlwaysTemplate`，让系统自己按上下文上色
+  （深色控制中心里是白色，设置页里是深灰），一种素材两处都可见。
+- 图标改为 **`-iconGlyph` 首次调用时懒加载**，保证在主线程、UIKit 就绪之后；
+  之后每帧只返回缓存。
+- 取图链条三级兜底，**最后一档 `CCPlaceholderIcon()` 永不返回 nil**：
+  `bundle PNG → SF Symbol → 占位圆点`。任何一环缺失都不会再让模块被丢弃。
+- 新增 `tools/make_icons.py` 生成全部图标（180×180 白字模板图 + 120×120 版）：
+  热点=设备+信号弧、截图清理=相框+对勾、Quantumult X=圆环+闪电、
+  Shadowrocket=火箭、4G/5G=粗体字。
+- `postinst` 安装后自动 respring，并清掉可能存在的 rootful 残留
+  （`/Library/ControlCenter/Bundles/...`，同 bundle id 会与 rootless 版打架）；
+  `control` 增加 `Replaces:` 覆盖 6 个旧包，避免旧 plist 残留出重复条目。
+- 每个模块首次解析图标时打一行日志，方便自查：
+  ```sh
+  oslog | grep "class loaded"
+  ```
 
 ## v1.1.0 性能优化说明
 

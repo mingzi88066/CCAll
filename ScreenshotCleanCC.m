@@ -46,13 +46,7 @@ static const NSUInteger kDeleteBatchSize = 200;
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _icon = CCSymbolImage(@[ @"photo.badge.checkmark",
-                                 @"photo.on.rectangle.angled",
-                                 @"trash" ],
-                              26.0, UIImageSymbolWeightSemibold);
-        if (_icon == nil) {
-            _icon = CCBundleIcon(self.class);
-        }
+        // Icon is resolved lazily in -iconGlyph: -init may run off-main.
     }
     return self;
 }
@@ -67,7 +61,21 @@ static const NSUInteger kDeleteBatchSize = 200;
 #pragma mark - CCUIToggleModule overrides
 
 - (UIImage *)iconGlyph {
-    // Hot path — called every frame. Zero allocation.
+    // Hot path — called every frame. Zero allocation after the first call.
+    if (_icon == nil) {
+        _icon = CCBundleImage(self.class, @"Icon");
+        if (_icon == nil) {
+            _icon = CCSymbolImage(@[ @"photo.badge.checkmark",
+                                     @"photo.on.rectangle.angled",
+                                     @"trash" ],
+                                  26.0, UIImageSymbolWeightSemibold);
+        }
+        if (_icon == nil) {
+            _icon = CCPlaceholderIcon();
+        }
+        NSLog(@"[ScreenshotCleanCC] class loaded, icon %@",
+              _icon != nil ? @"ok" : @"MISSING");
+    }
     return _icon;
 }
 

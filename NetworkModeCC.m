@@ -93,35 +93,11 @@ static BOOL LoadCoreTelephonySymbols(void) {
     return ready;
 }
 
-/// Pre-render a template UIImage containing the given text.
-/// Called once per glyph, never in the render hot path.
-static UIImage *MakeModeIcon(NSString *text) {
-    CGRect rect = CGRectMake(0, 0, 70, 70);
-    UIGraphicsBeginImageContextWithOptions(rect.size, NO, 0.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    CGContextClearRect(ctx, rect);
-
-    NSDictionary *attrs = @{
-        NSFontAttributeName : [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold],
-        NSForegroundColorAttributeName : UIColor.blackColor,
-    };
-    CGSize textSize = [text sizeWithAttributes:attrs];
-    CGPoint origin = CGPointMake((rect.size.width - textSize.width) * 0.5,
-                                 (rect.size.height - textSize.height) * 0.5);
-    [text drawAtPoint:origin withAttributes:attrs];
-
-    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-
-    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-}
-
 @interface NetworkModeCC : CCUIToggleModule
 @end
 
 @implementation NetworkModeCC {
     BOOL _fiveGEnabled;
-    BOOL _iconsRendered;
 
     UIImage *_icon4G;
     UIImage *_icon5G;
@@ -159,20 +135,58 @@ static UIImage *MakeModeIcon(NSString *text) {
 
 #pragma mark - Icons
 
-/// Rasterise both glyphs on first display, not during Control Center cold load.
-- (void)renderIconsIfNeeded {
-    if (_iconsRendered) return;
-    _iconsRendered = YES;
-    _icon4G = MakeModeIcon(@"4G");
-    _icon5G = MakeModeIcon(@"5G");
+/// Last-resort glyph: rasterised text. Only runs when the bundled PNG is
+/// missing, and only on the main thread with an explicit scale — a 0.0 scale
+/// off-main is what used to produce nil images.
+static UIImage *RenderModeIcon(NSString *text) {
+    if (![NSThread isMainThread]) return nil;
+
+    CGRect rect = CGRectMake(0, 0, 60, 60);
+    UIGraphicsBeginImageContextWithOptions(rect.size, NO, 2.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (ctx == NULL) {
+        UIGraphicsEndImageContext();
+        return nil;
+    }
+    CGContextClearRect(ctx, rect);
+
+    NSDictionary *attrs = @{
+        NSFontAttributeName : [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold],
+        NSForegroundColorAttributeName : UIColor.blackColor,
+    };
+    CGSize textSize = [text sizeWithAttributes:attrs];
+    CGPoint origin = CGPointMake((rect.size.width - textSize.width) * 0.5,
+                                 (rect.size.height - textSize.height) * 0.5);
+    [text drawAtPoint:origin withAttributes:attrs];
+
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+- (void)loadIconsIfNeeded {
+    if (_icon4G != nil && _icon5G != nil) return;
+
+    _icon4G = CCBundleImage(self.class, @"Icon4G");
+    _icon5G = CCBundleImage(self.class, @"Icon5G");
+
+    if (_icon4G == nil) _icon4G = RenderModeIcon(@"4G");
+    if (_icon5G == nil) _icon5G = RenderModeIcon(@"5G");
+
+    if (_icon4G == nil) _icon4G = CCPlaceholderIcon();
+    if (_icon5G == nil) _icon5G = CCPlaceholderIcon();
+
+    NSLog(@"[NetworkModeCC] class loaded, icons %@",
+          (_icon4G != nil && _icon5G != nil) ? @"ok" : @"MISSING");
 }
 
 #pragma mark - CCUIToggleModule overrides
 
 - (UIImage *)iconGlyph {
     // Hot path — called every frame. Cached after the first frame.
-    if (!_iconsRendered) {
-        [self renderIconsIfNeeded];
+    if (_icon4G == nil || _icon5G == nil) {
+        [self loadIconsIfNeeded];
     }
     return _fiveGEnabled ? _icon5G : _icon4G;
 }

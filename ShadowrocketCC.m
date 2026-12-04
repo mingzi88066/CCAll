@@ -24,11 +24,12 @@ static NSString *const kTargetBundleID = @"com.liguangming.Shadowrocket";
     UIImage *_cachedIcon;
 }
 
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        // Prefer the real app icon dropped in Resources/; fall back to SF Symbols.
-        _cachedIcon = CCBundleIcon(self.class);
+#pragma mark - CCUIToggleModule overrides
+
+- (UIImage *)iconGlyph {
+    // Hot path — called every frame. Resolved once, lazily, on the main thread.
+    if (_cachedIcon == nil) {
+        _cachedIcon = CCBundleImage(self.class, @"Icon");
         if (_cachedIcon == nil) {
             _cachedIcon = CCSymbolImage(@[ @"paperplane.fill",
                                            @"paperplane",
@@ -36,13 +37,12 @@ static NSString *const kTargetBundleID = @"com.liguangming.Shadowrocket";
                                            @"globe.americas.fill" ],
                                         26.0, UIImageSymbolWeightSemibold);
         }
+        if (_cachedIcon == nil) {
+            _cachedIcon = CCPlaceholderIcon();
+        }
+        NSLog(@"[ShadowrocketCC] class loaded, icon %@",
+              _cachedIcon != nil ? @"ok" : @"MISSING");
     }
-    return self;
-}
-
-#pragma mark - CCUIToggleModule overrides
-
-- (UIImage *)iconGlyph {
     return _cachedIcon;
 }
 

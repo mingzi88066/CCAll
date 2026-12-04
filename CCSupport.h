@@ -34,6 +34,16 @@ UIImage *CCSymbolImage(NSArray<NSString *> *candidateNames,
 /// (NOT -[NSBundle mainBundle], which points at SpringBoard).
 UIImage *CCBundleIcon(Class cls);
 
+/// Any image asset from the class's own bundle, already switched to
+/// UIImageRenderingModeAlwaysTemplate so Control Center tints it correctly
+/// (white on the dark CC background, dark in the Settings list).
+UIImage *CCBundleImage(Class cls, NSString *name);
+
+/// Absolutely-never-nil glyph. Used as the last rung of the icon chain: a
+/// module whose -iconGlyph returns nil is skipped by Control Center and shows
+/// up as an empty square in Settings, which is exactly the bug we are fixing.
+UIImage *CCPlaceholderIcon(void);
+
 #ifdef __cplusplus
 }
 #endif

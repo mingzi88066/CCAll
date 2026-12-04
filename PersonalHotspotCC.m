@@ -78,13 +78,6 @@ static const NSTimeInterval kVerifyDelay = 0.9;
     if (self) {
         _notifyToken = -1;
 
-        // Rendered exactly once; -iconGlyph only ever hands this back.
-        _icon = CCSymbolImage(@[ @"personalhotspot" ], 26.0,
-                              UIImageSymbolWeightSemibold);
-        if (_icon == nil) {
-            _icon = CCBundleIcon(self.class);
-        }
-
         __weak typeof(self) weakSelf = self;
         int status = notify_register_dispatch(
             "com.apple.system.configchange",
@@ -188,7 +181,21 @@ static const NSTimeInterval kVerifyDelay = 0.9;
 #pragma mark - CCUIToggleModule overrides
 
 - (UIImage *)iconGlyph {
-    // Hot path — called every frame. No allocation, no lookup.
+    // Hot path — called every frame. Resolve once, then just hand it back.
+    // Done lazily (not in -init) because -init can run off the main thread and
+    // before UIKit is ready, which silently yields nil glyphs.
+    if (_icon == nil) {
+        _icon = CCBundleImage(self.class, @"Icon");
+        if (_icon == nil) {
+            _icon = CCSymbolImage(@[ @"personalhotspot" ], 26.0,
+                                  UIImageSymbolWeightSemibold);
+        }
+        if (_icon == nil) {
+            _icon = CCPlaceholderIcon();
+        }
+        NSLog(@"[PersonalHotspotCC] class loaded, icon %@",
+              _icon != nil ? @"ok" : @"MISSING");
+    }
     return _icon;
 }
 

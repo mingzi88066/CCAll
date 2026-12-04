@@ -1,0 +1,20 @@
+#!/bin/sh
+# CC All-in-One — take effect immediately and drop rootful leftovers that would
+# collide by bundle identifier (they show up as icon-less, unrenderable entries).
+
+for name in QuantumultXCC ShadowrocketCC ScreenshotCleanCC PersonalHotspotCC NetworkModeCC; do
+    if [ -d "/Library/ControlCenter/Bundles/$name.bundle" ] && \
+       [ -d "/var/jb/Library/ControlCenter/Bundles/$name.bundle" ]; then
+        rm -rf "/Library/ControlCenter/Bundles/$name.bundle"
+    fi
+done
+
+if [ -x /var/jb/usr/bin/sbreload ]; then
+    /var/jb/usr/bin/sbreload >/dev/null 2>&1 &
+elif [ -x /usr/bin/sbreload ]; then
+    /usr/bin/sbreload >/dev/null 2>&1 &
+else
+    killall -9 SpringBoard >/dev/null 2>&1 &
+fi
+
+exit 0
